@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#14161c">
 <title>Queens Defense (prototype)</title>
-<meta name="qd-version" content="qd-v2">
+<meta name="qd-version" content="qd-v3">
 <style>
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{margin:0;height:100%;background:#14161c;color:#eef0f5;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;touch-action:manipulation;-webkit-user-select:none;user-select:none}
@@ -50,6 +50,11 @@
   #overlay p{margin:0 0 16px;opacity:.8;font-size:15px;white-space:pre-line}
   #overlay button{display:block;width:100%;min-height:54px;margin:8px 0 0;border:0;border-radius:14px;background:#2d6cdf;color:#fff;font-size:18px;font-weight:800}
   #overlay button.alt{background:#2a2f3d;font-size:15px}
+  #ovStars{font-size:44px;letter-spacing:8px;line-height:1;margin:2px 0 10px;color:#ffd24a;min-height:48px}
+  #ovStars .off{color:#3a3f4d}
+  #ovStars.hide{display:none}
+  #rightbox{display:flex;flex-direction:column;align-items:flex-end;gap:4px;min-width:84px}
+  #mist{font-size:12px;font-weight:700;opacity:.8;text-align:right;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -57,12 +62,15 @@
   <div id="hud">
     <div id="coinbox"><div id="coins">0</div><div id="income" class="zero">0/s</div></div>
     <div id="status">...</div>
-    <button id="skip">Start bots</button>
+    <div id="rightbox">
+      <div id="mist">0 mistakes</div>
+      <button id="skip">Start bots</button>
+    </div>
   </div>
   <div id="chips"></div>
   <div id="wrap">
     <canvas id="cv"></canvas>
-    <div id="overlay"><div style="width:100%;max-width:300px"><h1 id="ovT"></h1><p id="ovP"></p><button id="again">Play again</button><button id="daily" class="alt">Today's daily board</button></div></div>
+    <div id="overlay"><div style="width:100%;max-width:300px"><h1 id="ovT"></h1><div id="ovStars"></div><p id="ovP"></p><button id="again">Play again</button><button id="daily" class="alt">Today's daily board</button></div></div>
   </div>
   <div id="btns">
     <button id="upRange"></button>
@@ -72,9 +80,9 @@
     <button id="mark">Mark X</button>
     <button id="remove">Remove</button>
   </div>
-  <div id="hint">Tap a square to place a tower. Tap a tower, then a square (or drag it) to move it (always costs coins). Mark mode: tap a square to toggle an X note; marked squares will not take a tower until you un-X them. Select an unlocked tower and hit Remove to take it back. One tower per row, column and color, none touching (even diagonally). A lock means that tower is right.</div>
+  <div id="hint">Placing or moving a tower costs coins (same price). Removal is free. Tap a tower, then a square (or drag it) to move it. Mark mode: tap a square to toggle an X note; marked squares will not take a tower until you un-X them. Select an unlocked tower and hit Remove to take it back. One tower per row, column and color, none touching (even diagonally). A lock means that tower is right.</div>
   <details id="dbgBox"><summary>Debug / tuning</summary><div id="dbg"></div></details>
-  <div id="ver">qd-v2</div>
+  <div id="ver">qd-v3</div>
 </div>
 
 <script id="core">
@@ -151,9 +159,9 @@ const N=6;
 const DEFS=[
   ['placeSec','Placement window (s)',1,20],
   ['victorySec','Victory countdown (s)',1,5],
-  ['startCoins','Starting coins',1,20],
+  ['startCoins','Starting coins',1,60],
   ['killCoins','Coins per kill',1,5],
-  ['moveCost','Move cost',1,15],
+  ['moveCost','Tower place/move cost',1,15],
   ['removeCost','Remove cost',1,0],
   ['spawnInt','Spawn interval (s)',0.1,4.5],
   ['spawnRamp','Spawn ramp (x per spawn)',0.005,0.985],
@@ -162,12 +170,14 @@ const DEFS=[
   ['hpRamp','HP ramp (+frac per spawn)',0.005,0.01],
   ['botSpeed','Bot speed (cells/s)',0.1,1.2],
   ['damage','Tower damage',0.1,1],
-  ['range','Tower range (cells)',0.1,0.95],
+  ['range','Tower range (cells)',0.1,1.5],
   ['fireRate','Fire rate (shots/s)',0.1,1.5],
   ['rangeCost','Range upgrade base cost',1,25],
   ['rateCost','Fire-rate upgrade base cost',1,25],
   ['costGrow','Upgrade cost growth (x)',0.05,1.7],
   ['upkeep','Upkeep per sitting bot (/s)',0.05,0.5],
+  ['star3Max','Max mistakes for 3 stars',1,1],
+  ['star2Max','Max mistakes for 2 stars',1,3],
 ];
 const cfg={};const defaults={};
 DEFS.forEach(d=>{cfg[d[0]]=d[3];defaults[d[0]]=d[3];});
@@ -204,7 +214,7 @@ function newGame(seed){
   G={board,seed,towers:[],bots:[],fx:[],flash:[],
      marks:Array.from({length:N},()=>Array(N).fill(false)),markMode:false,
      coins:cfg.startCoins,phase:'place',t:cfg.placeSec,spawnTimer:0,spawnCount:0,
-     rangeLvl:0,rateLvl:0,selected:null,drag:null,locked:Array(N).fill(false),kills:0,elapsed:0,botId:0,msg:'',msgT:0,time:0};
+     rangeLvl:0,rateLvl:0,selected:null,drag:null,locked:Array(N).fill(false),kills:0,mistakes:0,elapsed:0,botId:0,msg:'',msgT:0,time:0};
   $('overlay').classList.remove('show');
   $('mark').classList.remove('on');$('mark').textContent='Mark X';
   buildChips();updateUI();
@@ -262,22 +272,34 @@ function checkLock(t){
     buildChips();
   }
 }
+function isSolution(r,c){return G.board.sol[r]===c;}
+function noteMistake(r,c){if(!isSolution(r,c))G.mistakes++;}
+function starCount(){
+  const m=G.mistakes,a=cfg.star3Max,b=Math.max(cfg.star2Max,a);
+  if(m<=a)return 3;if(m<=b)return 2;return 1;
+}
 function tryPlace(r,c){
   if(!canAct())return;
   if(G.marks[r][c]){flash(r,c,'bad');say('Un-X this square first');return;}
   if(!legalFor(r,c,null)){flash(r,c,'bad');return;}
+  const cost=cfg.moveCost||0;
+  if(G.coins<cost){flash(r,c,'bad');coinBad();say('Need '+cost+' coins to place');return;}
+  G.coins-=cost;
   const t={r,c,cd:0,locked:false,ang:-Math.PI/2};
   G.towers.push(t);flash(r,c,'good');
+  noteMistake(r,c);
   for(const b of G.bots.slice())if(b.state==='walk'&&b.tr===r&&b.tc===c)retarget(b);
   checkLock(t);
 }
 function tryMove(t,r,c){
   if(!canAct()||t.locked)return;
+  if(t.r===r&&t.c===c)return;
   if(G.marks[r][c]){flash(r,c,'bad');say('Un-X this square first');return;}
   if(!legalFor(r,c,t)){flash(r,c,'bad');return;}
-  const cost=cfg.moveCost;
+  const cost=cfg.moveCost||0;
   if(G.coins<cost){flash(r,c,'bad');coinBad();say('Need '+cost+' coins to move');return;}
   G.coins-=cost;t.r=r;t.c=c;G.selected=null;flash(r,c,'good');
+  noteMistake(r,c);
   for(const b of G.bots.slice())if(b.state==='walk'&&b.tr===r&&b.tc===c)retarget(b);
   checkLock(t);
 }
@@ -377,10 +399,18 @@ function update(dt){
 }
 function showEnd(win){
   $('ovT').textContent=win?'You win!':'Board blocked';
-  $('ovP').textContent=win?('All '+N+' towers locked.\nTime '+G.elapsed.toFixed(0)+'s, '+G.kills+' bots popped.')
-    :('Every square of one color is covered, so the board can\'t be solved.\nSurvived '+G.elapsed.toFixed(0)+'s, '+G.kills+' bots popped.');
+  const st=$('ovStars');
+  if(win){
+    const n=starCount();
+    st.classList.remove('hide');
+    st.innerHTML=Array.from({length:3},(_,i)=>'<span'+(i<n?'':' class="off"')+'>★</span>').join('');
+  }else{st.classList.add('hide');st.innerHTML='';}
+  const miss=G.mistakes===1?'1 mistake':G.mistakes+' mistakes';
+  $('ovP').textContent=win?('All '+N+' towers locked · '+nStarsText(win)+'\n'+miss+' · '+G.elapsed.toFixed(0)+'s · '+G.kills+' bots popped.')
+    :('Every square of one color is covered, so the board can\'t be solved.\n'+miss+' · survived '+G.elapsed.toFixed(0)+'s, '+G.kills+' bots popped.');
   $('overlay').classList.add('show');
 }
+function nStarsText(win){const n=starCount();return n+' star'+(n===1?'':'s');}
 
 // ---------- UI ----------
 function buildChips(){
@@ -404,6 +434,7 @@ function updateUI(){
   else if(G.phase==='victory'){s='Victory in '+Math.ceil(G.t)+'s';sub='Hold the line!';}
   else if(G.phase==='won')s='Victory!';else s='Blocked';
   $('status').innerHTML=s+(sub?'<small>'+sub+'</small>':'');
+  $('mist').textContent=G.mistakes+' mistake'+(G.mistakes===1?'':'s');
   $('skip').style.visibility=G.phase==='place'?'visible':'hidden';
   const rb=$('upRange'),fb=$('upRate');
   rb.innerHTML='Range +<small>Lv '+G.rangeLvl+' · '+(G.rangeLvl>=MAX_LVL?'MAX':'\u{1FA99}'+upCost('range'))+'</small>';
@@ -593,7 +624,7 @@ const qs=new URLSearchParams(location.search);
 const seedParam=qs.get('seed');
 newGame(qs.has('daily')?dateSeed():(seedParam?parseInt(seedParam,10)>>>0:(Math.random()*4294967296)>>>0));
 requestAnimationFrame(frame);
-window.__qd={cfg,get G(){return G;},newGame,tryPlace,tryMove,tryRemove,toggleMark,toggleMarkMode,update,legalFor};
+window.__qd={cfg,get G(){return G;},newGame,tryPlace,tryMove,tryRemove,toggleMark,toggleMarkMode,update,legalFor,starCount};
 })();
 </script>
 </body>

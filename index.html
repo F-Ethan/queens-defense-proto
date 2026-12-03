@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#14161c">
 <title>Queens Defense (prototype)</title>
+<meta name="qd-version" content="qd-v2">
 <style>
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{margin:0;height:100%;background:#14161c;color:#eef0f5;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none;touch-action:manipulation;-webkit-user-select:none;user-select:none}
@@ -21,11 +22,20 @@
   .chip .cnt{position:absolute;right:3px;bottom:0;font-size:10px;font-weight:700}
   #wrap{position:relative;display:flex;justify-content:center}
   canvas{display:block;touch-action:none;border-radius:12px;background:#1b1e27}
-  #btns{display:flex;gap:8px}
-  #btns button{flex:1;min-height:60px;border:0;border-radius:14px;background:#2d6cdf;color:#fff;font-size:15px;font-weight:800;line-height:1.2;padding:8px}
-  #btns button small{display:block;font-weight:500;opacity:.85;font-size:12px}
-  #btns button:disabled{background:#2a2f3d;color:#778}
-  #btns button:active:not(:disabled){filter:brightness(1.2)}
+  #coinbox{min-width:84px}
+  #income{font-size:11px;font-weight:700;margin-top:1px}
+  #income.drain{color:#ff5a5a}
+  #income.zero{color:#778}
+  #btns,#acts{display:flex;gap:8px}
+  #btns button,#acts button{flex:1;min-height:60px;border:0;border-radius:14px;background:#2d6cdf;color:#fff;font-size:15px;font-weight:800;line-height:1.2;padding:8px}
+  #acts button{min-height:48px;background:#2a2f3d}
+  #btns button small,#acts button small{display:block;font-weight:500;opacity:.85;font-size:12px}
+  #btns button:disabled,#acts button:disabled{background:#2a2f3d;color:#778}
+  #btns button:active:not(:disabled),#acts button:active:not(:disabled){filter:brightness(1.2)}
+  #mark.on{background:#c9a227;color:#14161c}
+  #remove{background:#8a3a3a}
+  #remove:disabled{background:#2a2f3d;color:#778}
+  #ver{font-size:11px;opacity:.4;text-align:center}
   #hint{font-size:12px;opacity:.6;text-align:center;line-height:1.35}
   details{background:#1b1e27;border-radius:12px;padding:8px 12px}
   summary{font-weight:700;font-size:14px;min-height:32px;display:flex;align-items:center}
@@ -45,7 +55,7 @@
 <body>
 <div id="app">
   <div id="hud">
-    <div id="coins">0</div>
+    <div id="coinbox"><div id="coins">0</div><div id="income" class="zero">0/s</div></div>
     <div id="status">...</div>
     <button id="skip">Start bots</button>
   </div>
@@ -58,8 +68,13 @@
     <button id="upRange"></button>
     <button id="upRate"></button>
   </div>
-  <div id="hint">Tap a square to place a tower. Tap a tower, then a square (or drag it) to move it (costs coins after bots start). One tower per row, column and color, none touching (even diagonally). A lock means that tower is right.</div>
+  <div id="acts">
+    <button id="mark">Mark X</button>
+    <button id="remove">Remove</button>
+  </div>
+  <div id="hint">Tap a square to place a tower. Tap a tower, then a square (or drag it) to move it (always costs coins). Mark mode: tap a square to toggle an X note; marked squares will not take a tower until you un-X them. Select an unlocked tower and hit Remove to take it back. One tower per row, column and color, none touching (even diagonally). A lock means that tower is right.</div>
   <details id="dbgBox"><summary>Debug / tuning</summary><div id="dbg"></div></details>
+  <div id="ver">qd-v2</div>
 </div>
 
 <script id="core">
@@ -138,7 +153,8 @@ const DEFS=[
   ['victorySec','Victory countdown (s)',1,5],
   ['startCoins','Starting coins',1,20],
   ['killCoins','Coins per kill',1,5],
-  ['moveCost','Move cost (after bots start)',1,15],
+  ['moveCost','Move cost',1,15],
+  ['removeCost','Remove cost',1,0],
   ['spawnInt','Spawn interval (s)',0.1,4.5],
   ['spawnRamp','Spawn ramp (x per spawn)',0.005,0.985],
   ['spawnMin','Min spawn interval (s)',0.1,2],
@@ -146,11 +162,12 @@ const DEFS=[
   ['hpRamp','HP ramp (+frac per spawn)',0.005,0.01],
   ['botSpeed','Bot speed (cells/s)',0.1,1.2],
   ['damage','Tower damage',0.1,1],
-  ['range','Tower range (cells)',0.1,1.9],
+  ['range','Tower range (cells)',0.1,0.95],
   ['fireRate','Fire rate (shots/s)',0.1,1.5],
   ['rangeCost','Range upgrade base cost',1,25],
   ['rateCost','Fire-rate upgrade base cost',1,25],
   ['costGrow','Upgrade cost growth (x)',0.05,1.7],
+  ['upkeep','Upkeep per sitting bot (/s)',0.05,0.5],
 ];
 const cfg={};const defaults={};
 DEFS.forEach(d=>{cfg[d[0]]=d[3];defaults[d[0]]=d[3];});
@@ -164,7 +181,7 @@ const GLYPH=['circle','square','triangle','diamond','star','plus'];
 // ---------- DOM ----------
 const $=id=>document.getElementById(id);
 const cv=$('cv'),ctx=cv.getContext('2d');
-let CW=300,CH=300,CELL=50,MARGIN=45;
+let CW=300,CH=300,CELL=50,PAD=6;
 
 function buildDebug(){
   const box=$('dbg');box.innerHTML='';
@@ -185,9 +202,11 @@ let G=null;
 function newGame(seed){
   const board=generateBoard(seed,N);
   G={board,seed,towers:[],bots:[],fx:[],flash:[],
+     marks:Array.from({length:N},()=>Array(N).fill(false)),markMode:false,
      coins:cfg.startCoins,phase:'place',t:cfg.placeSec,spawnTimer:0,spawnCount:0,
      rangeLvl:0,rateLvl:0,selected:null,drag:null,locked:Array(N).fill(false),kills:0,elapsed:0,botId:0,msg:'',msgT:0,time:0};
   $('overlay').classList.remove('show');
+  $('mark').classList.remove('on');$('mark').textContent='Mark X';
   buildChips();updateUI();
 }
 function colorAt(r,c){return G.board.reg[r][c];}
@@ -216,7 +235,7 @@ function spawnBot(){
   const col=cols[Math.floor(Math.random()*cols.length)];
   const sq=freeSquares(col);const [tr,tc]=sq[Math.floor(Math.random()*sq.length)]; // uniform: never biased to solution
   const hp=cfg.botHp*(1+cfg.hpRamp*G.spawnCount);
-  G.bots.push({id:G.botId++,color:col,x:N/2,y:-0.6,hp,maxHp:hp,tr,tc,state:'walk'});
+  G.bots.push({id:G.botId++,color:col,x:N/2,y:N/2,hp,maxHp:hp,tr,tc,state:'walk'});
   G.spawnCount++;
 }
 function retarget(b){
@@ -245,6 +264,7 @@ function checkLock(t){
 }
 function tryPlace(r,c){
   if(!canAct())return;
+  if(G.marks[r][c]){flash(r,c,'bad');say('Un-X this square first');return;}
   if(!legalFor(r,c,null)){flash(r,c,'bad');return;}
   const t={r,c,cd:0,locked:false,ang:-Math.PI/2};
   G.towers.push(t);flash(r,c,'good');
@@ -253,14 +273,37 @@ function tryPlace(r,c){
 }
 function tryMove(t,r,c){
   if(!canAct()||t.locked)return;
+  if(G.marks[r][c]){flash(r,c,'bad');say('Un-X this square first');return;}
   if(!legalFor(r,c,t)){flash(r,c,'bad');return;}
-  const cost=G.phase==='place'?0:cfg.moveCost;
+  const cost=cfg.moveCost;
   if(G.coins<cost){flash(r,c,'bad');coinBad();say('Need '+cost+' coins to move');return;}
   G.coins-=cost;t.r=r;t.c=c;G.selected=null;flash(r,c,'good');
   for(const b of G.bots.slice())if(b.state==='walk'&&b.tr===r&&b.tc===c)retarget(b);
   checkLock(t);
 }
 function coinBad(){const e=$('coins');e.classList.add('bad');setTimeout(()=>e.classList.remove('bad'),250);}
+function tryRemove(){
+  if(!canAct()||!G.selected||G.selected.locked)return;
+  const cost=cfg.removeCost||0;
+  if(G.coins<cost){coinBad();say('Need '+cost+' coins to remove');return;}
+  G.coins-=cost;
+  const t=G.selected;
+  G.towers.splice(G.towers.indexOf(t),1);
+  G.selected=null;flash(t.r,t.c,'good');
+  updateUI();
+}
+function toggleMarkMode(){
+  if(!G||!canAct())return;
+  G.markMode=!G.markMode;
+  $('mark').classList.toggle('on',G.markMode);
+  $('mark').textContent=G.markMode?'Marking…':'Mark X';
+}
+function toggleMark(r,c){
+  if(towerAt(r,c))return;
+  G.marks[r][c]=!G.marks[r][c];
+}
+function sitCount(){return G.bots.filter(b=>b.state==='sit').length;}
+function drainRate(){return sitCount()*(cfg.upkeep||0);}
 function buyUpgrade(kind){
   if(!canAct())return;
   const cost=upCost(kind);const lvl=kind==='range'?G.rangeLvl:G.rateLvl;
@@ -296,6 +339,11 @@ function update(dt){
     if(towerAt(b.tr,b.tc)){retarget(b);if(!G.bots.includes(b))continue;}
     const tx=b.tc+.5,ty=b.tr+.5,dx=tx-b.x,dy=ty-b.y,d=Math.hypot(dx,dy),s=cfg.botSpeed*dt;
     if(d<=s){b.x=tx;b.y=ty;b.state='sit';}else{b.x+=dx/d*s;b.y+=dy/d*s;}
+  }
+
+  // sitting-bot upkeep (play + victory); coins floor at 0
+  if(G.phase==='play'||G.phase==='victory'){
+    G.coins=Math.max(0,G.coins-drainRate()*dt);
   }
 
   // towers shoot (hitscan with line visual)
@@ -346,10 +394,13 @@ function glyphChar(k){return ['●','■','▲','◆','★','✚'][k];}
 function updateUI(){
   if(!G)return;
   $('coins').textContent='\u{1FA99} '+Math.floor(G.coins);
+  const inc=$('income'),dr=drainRate();
+  inc.textContent=(dr>0?'−':'')+dr.toFixed(1)+'/s';
+  inc.className=dr>0?'drain':'zero';
   let s='',sub='';
   if(G.msgT>0){s=G.msg;}
   else if(G.phase==='place'){s='Bots in '+Math.ceil(G.t)+'s';sub='Place your towers';}
-  else if(G.phase==='play'){s='Locked '+G.locked.filter(Boolean).length+'/'+N;sub=G.bots.filter(b=>b.state==='sit').length+' squares blocked';}
+  else if(G.phase==='play'){s='Locked '+G.locked.filter(Boolean).length+'/'+N;sub=sitCount()+' squares blocked';}
   else if(G.phase==='victory'){s='Victory in '+Math.ceil(G.t)+'s';sub='Hold the line!';}
   else if(G.phase==='won')s='Victory!';else s='Blocked';
   $('status').innerHTML=s+(sub?'<small>'+sub+'</small>':'');
@@ -359,15 +410,18 @@ function updateUI(){
   fb.innerHTML='Fire rate +<small>Lv '+G.rateLvl+' · '+(G.rateLvl>=MAX_LVL?'MAX':'\u{1FA99}'+upCost('rate'))+'</small>';
   rb.disabled=G.rangeLvl>=MAX_LVL||G.coins<upCost('range');
   fb.disabled=G.rateLvl>=MAX_LVL||G.coins<upCost('rate');
+  const rm=$('remove');
+  rm.disabled=!G.selected||G.selected.locked||G.coins<(cfg.removeCost||0)||!canAct();
+  rm.textContent=(!G.selected)?'Remove':G.selected.locked?'Locked':((cfg.removeCost||0)>0?('Remove · \u{1FA99}'+cfg.removeCost):'Remove');
 }
 
 // ---------- drawing ----------
 function resize(){
   const wrapW=Math.min(window.innerWidth-16,540);
-  const availH=window.innerHeight-250;
-  const w=Math.max(240,Math.min(wrapW,availH/ (1+0.9/N)));
+  const availH=window.innerHeight-310;
+  const w=Math.max(240,Math.min(wrapW,availH));
   const dpr=window.devicePixelRatio||1;
-  CELL=w/N;MARGIN=CELL*0.9;CW=w;CH=w+MARGIN;
+  PAD=6;CELL=(w-PAD*2)/N;CW=w;CH=w;
   cv.style.width=CW+'px';cv.style.height=CH+'px';
   cv.width=Math.round(CW*dpr);cv.height=Math.round(CH*dpr);
   ctx.setTransform(dpr,0,0,dpr,0,0);
@@ -406,9 +460,7 @@ function draw(){
   if(!G)return;
   ctx.clearRect(0,0,CW,CH);
   const reg=G.board.reg;
-  // spawn marker
-  ctx.fillStyle='#2a2f3d';ctx.beginPath();ctx.moveTo(CW/2-CELL*.3,0);ctx.lineTo(CW/2+CELL*.3,0);ctx.lineTo(CW/2,MARGIN*.55);ctx.closePath();ctx.fill();
-  ctx.save();ctx.translate(0,MARGIN);
+  ctx.save();ctx.translate(PAD,PAD);
   // cells
   for(let r=0;r<N;r++)for(let c=0;c<N;c++){
     let ox=0;const fl=G.flash.find(f=>f.r===r&&f.c===c&&f.kind==='bad');
@@ -417,9 +469,19 @@ function draw(){
     ctx.fillStyle=COLORS[k];ctx.fillRect(x,y,CELL,CELL);
     ctx.fillStyle='rgba(0,0,0,.28)';drawGlyph(GLYPH[k],x+CELL*.17,y+CELL*.17,CELL*.075);
     if(sitterAt(r,c)){ctx.fillStyle='rgba(0,0,0,.28)';ctx.fillRect(x,y,CELL,CELL);}
+    if(G.marks[r][c]&&!towerAt(r,c)){
+      ctx.strokeStyle='rgba(20,22,28,.82)';ctx.lineWidth=Math.max(3,CELL*.11);ctx.lineCap='round';
+      const p=CELL*.26;
+      ctx.beginPath();ctx.moveTo(x+p,y+p);ctx.lineTo(x+CELL-p,y+CELL-p);
+      ctx.moveTo(x+CELL-p,y+p);ctx.lineTo(x+p,y+CELL-p);ctx.stroke();
+    }
     const fg=G.flash.find(f=>f.r===r&&f.c===c);
     if(fg){ctx.fillStyle=(fg.kind==='bad'?'rgba(255,40,40,':'rgba(255,255,255,')+(0.6*(1-fg.t/.45))+')';ctx.fillRect(x,y,CELL,CELL);}
   }
+  // center spawn marker
+  ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=1.5;ctx.setLineDash([3,4]);
+  ctx.beginPath();ctx.arc(N/2*CELL,N/2*CELL,CELL*.28,0,7);ctx.stroke();ctx.setLineDash([]);
+  ctx.fillStyle='rgba(255,255,255,.45)';ctx.beginPath();ctx.arc(N/2*CELL,N/2*CELL,3,0,7);ctx.fill();
   // grid + region borders
   ctx.strokeStyle='rgba(0,0,0,.25)';ctx.lineWidth=1;
   for(let i=0;i<=N;i++){ctx.beginPath();ctx.moveTo(i*CELL,0);ctx.lineTo(i*CELL,N*CELL);ctx.moveTo(0,i*CELL);ctx.lineTo(N*CELL,i*CELL);ctx.stroke();}
@@ -432,7 +494,7 @@ function draw(){
   // range ring of selected (or dragged) tower
   const sel=G.drag&&G.drag.moved?G.drag.tower:G.selected;
   if(sel){
-    const cx=(G.drag&&G.drag.moved?G.drag.x/CELL:sel.c+.5),cy=(G.drag&&G.drag.moved?(G.drag.y-MARGIN)/CELL:sel.r+.5);
+    const cx=(G.drag&&G.drag.moved?(G.drag.x-PAD)/CELL:sel.c+.5),cy=(G.drag&&G.drag.moved?(G.drag.y-PAD)/CELL:sel.r+.5);
     ctx.fillStyle='rgba(255,255,255,.16)';ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=2;ctx.setLineDash([6,5]);
     ctx.beginPath();ctx.arc(cx*CELL,cy*CELL,effRange()*CELL,0,7);ctx.fill();ctx.stroke();ctx.setLineDash([]);
   }
@@ -459,20 +521,22 @@ function draw(){
     else if(f.k==='lock'){ctx.strokeStyle='rgba(255,210,74,'+(1-f.t/.5)+')';ctx.lineWidth=4;ctx.beginPath();ctx.arc(f.x*CELL,f.y*CELL,CELL*(.3+f.t*1.4),0,7);ctx.stroke();}
   }
   // dragged ghost tower
-  if(G.drag&&G.drag.moved)drawTower(G.drag.tower,G.drag.x,G.drag.y-MARGIN,true);
+  if(G.drag&&G.drag.moved)drawTower(G.drag.tower,G.drag.x-PAD,G.drag.y-PAD,true);
   ctx.restore();
 }
 
 // ---------- input ----------
 function cellFromEvent(e){
   const rect=cv.getBoundingClientRect();const x=e.clientX-rect.left,y=e.clientY-rect.top;
-  const c=Math.floor(x/CELL),r=Math.floor((y-MARGIN)/CELL);
+  const c=Math.floor((x-PAD)/CELL),r=Math.floor((y-PAD)/CELL);
   return{x,y,r,c,ok:r>=0&&c>=0&&r<N&&c<N};
 }
 cv.addEventListener('pointerdown',e=>{
   if(!G||!canAct())return;e.preventDefault();
   try{cv.setPointerCapture(e.pointerId);}catch(_){}
   const p=cellFromEvent(e);
+  // Mark mode: no drag-moves, only X toggles / tower select on pointerup
+  if(G.markMode){G.drag={tower:null,sx:p.x,sy:p.y,x:p.x,y:p.y,moved:false,start:p,mark:true};return;}
   G.drag={tower:p.ok?towerAt(p.r,p.c):null,sx:p.x,sy:p.y,x:p.x,y:p.y,moved:false,start:p};
   if(G.drag.tower&&G.drag.tower.locked)G.drag.tower=null,G.drag.lockedTap=p.ok?towerAt(p.r,p.c):null;
 });
@@ -485,13 +549,18 @@ function endPointer(e,cancel){
   if(!G||!G.drag)return;
   const d=G.drag;G.drag=null;if(cancel||!canAct())return;
   const p=cellFromEvent(e);
-  if(d.moved){ // drag-drop move
-    if(p.ok&&(p.r!==d.tower.r||p.c!==d.tower.c))tryMove(d.tower,p.r,p.c);
+  if(d.moved){ // drag-drop move (disabled in Mark mode)
+    if(p.ok&&d.tower&&(p.r!==d.tower.r||p.c!==d.tower.c))tryMove(d.tower,p.r,p.c);
     return;
   }
   if(!p.ok){G.selected=null;return;}
   const tw=towerAt(p.r,p.c);
+  if(G.markMode){
+    if(tw){G.selected=(G.selected===tw)?null:tw;return;}
+    toggleMark(p.r,p.c);return;
+  }
   if(tw){G.selected=(G.selected===tw)?null:tw;return;}
+  if(G.marks[p.r][p.c]){flash(p.r,p.c,'bad');say('Un-X this square first');return;}
   if(G.selected&&!G.selected.locked){tryMove(G.selected,p.r,p.c);}
   else{G.selected=null;tryPlace(p.r,p.c);}
 }
@@ -504,6 +573,8 @@ document.addEventListener('dblclick',e=>e.preventDefault());
 $('skip').onclick=()=>{if(G&&G.phase==='place'){G.t=0;}};
 $('upRange').onclick=()=>buyUpgrade('range');
 $('upRate').onclick=()=>buyUpgrade('rate');
+$('mark').onclick=()=>toggleMarkMode();
+$('remove').onclick=()=>tryRemove();
 $('again').onclick=()=>newGame((Math.random()*4294967296)>>>0);
 $('daily').onclick=()=>newGame(dateSeed());
 window.addEventListener('resize',resize);
@@ -522,7 +593,7 @@ const qs=new URLSearchParams(location.search);
 const seedParam=qs.get('seed');
 newGame(qs.has('daily')?dateSeed():(seedParam?parseInt(seedParam,10)>>>0:(Math.random()*4294967296)>>>0));
 requestAnimationFrame(frame);
-window.__qd={cfg,get G(){return G;},newGame,tryPlace,tryMove,update,legalFor};
+window.__qd={cfg,get G(){return G;},newGame,tryPlace,tryMove,tryRemove,toggleMark,toggleMarkMode,update,legalFor};
 })();
 </script>
 </body>
